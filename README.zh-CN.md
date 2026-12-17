@@ -26,6 +26,8 @@ npx @murphy-lab/agent-skills install engineering-discipline --target all --proje
 
 `codex` 会安装到 `$CODEX_HOME/skills`（或 `~/.codex/skills`）。`claude` 会向项目的 `CLAUDE.md` 写入受管理的 import。`cursor` 会在 `.cursor/rules` 中创建 Agent Requested rule。
 
+安装 `bootstrap-project-ai-governance` 时，安装器会检查 `--project` 指向的 Node 项目；缺少 ESLint 或 Husky 时使用项目已有的 package manager 安装并配置 ESLint、pre-commit lint hook。没有 `package.json` 时跳过。已有 ESLint 配置和 hook 内容会保留；检测到冲突的 package manager lockfile 或其他 `core.hooksPath` 时会停止或保留现有 hook 配置并提示。legacy ESLint 配置与已声明的 ESLint 9+ 冲突时复用项目 `lint` script；没有该 script 就停止自动配置并说明冲突。
+
 安装器默认不会覆盖已有 skill 或 Cursor rule。如需更新，请显式传入 `--force`：
 
 ```bash

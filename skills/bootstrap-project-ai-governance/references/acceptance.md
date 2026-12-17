@@ -20,7 +20,7 @@
 9. `coding-style.md` 是 commit message 唯一 owner，规则有仓库证据或最小基线，不与其他文件重复。
 10. commit contract 明确格式、type、scope、subject、body、例外和 G1/G2/G3；执行等级不高于 hook/CI 实际验证结果。
 11. Existing Project 的既有 Git 规则未被静默覆盖；文档、hook 或 CI 冲突时结果为 `BLOCKED`。
-12. 不自动增加 Git 校验依赖，不自动 stage、commit、push 或改写历史，不覆盖无关未提交改动。
+12. 治理 skill 安装器按 `SKILL.md` 为 Node 项目补齐 ESLint/Husky 代码检查；legacy ESLint 配置与现有版本不兼容且无可复用 lint script 时标为 `BLOCKED`；不自动安装 commitlint 或其他 commit message 校验依赖，不覆盖既有 `core.hooksPath`，不自动 stage、commit、push 或改写历史。
 13. 针对修改文件运行 formatter 和 `git diff --check`。
 14. 修改代码、测试或构建配置时执行项目规定的最小门禁。
 15. `project-memory lint` 通过；存在多个记忆文件时 `lint --all` 通过；初始化、迁移、Adapter 或协议变化时 `project-memory doctor`（或多个文件时 `--all`）通过。

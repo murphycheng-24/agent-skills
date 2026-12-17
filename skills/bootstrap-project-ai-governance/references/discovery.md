@@ -35,7 +35,7 @@ README 可用于理解项目意图，但涉及路径、命令和实现的结论�
 - 文档、hook、CI 或历史模式相互冲突时标为 `BLOCKED`，不得猜测目标规则。
 - 没有提交历史不视为异常；按 `references/git-governance.md` 使用新项目基线。
 - 只有规则文档是 G1；hook 已验证是 G2；hook 与 CI 均验证才是 G3。
-- 不因发现缺口而自动安装 Husky、commitlint 或其他依赖。
+- 安装 `bootstrap-project-ai-governance` skill 时，CLI 按 `SKILL.md` 为 Node 项目补齐 ESLint/Husky；这不代表 commit message 已有自动校验。不得自动安装 commitlint 或覆盖已有 hook manager。
 
 ## Agent 能力审计
 

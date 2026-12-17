@@ -36,6 +36,7 @@ description: Analyze an existing, scaffolded, or empty software repository and e
 - `AGENTS.md` 定义 L0 轻路径，以及项目记忆「入口 + 相关分册」的按域读取与写回；禁止默认全量读取。
 - Agent 支持按 L1/L2/L3 标注；没有 lifecycle hook 的工具不得宣称生产级硬保障。
 - 保留用户现有改动，不自动 stage、commit 或 push。
+- 通过 `agent-skills install bootstrap-project-ai-governance` 安装时，为带 `package.json` 的项目检查并补齐 ESLint、Husky 和 pre-commit lint；保留已有配置，包管理器冲突时停止。
 - 生成文件通过项目 formatter、路径检查和适用的测试或构建门禁。
 
 ## 工作流
@@ -110,6 +111,8 @@ CLAUDE.md
 - 按文档、hook、CI 的实际能力标记 G1/G2/G3；没有运行证据不得升级等级；
 - 优先复用现有工具，不为 commit message 校验自动增加依赖；
 - 不自动 stage、commit、push 或改写 Git history。
+
+治理 skill 的 CLI 安装器会在复制 skill 前检查目标项目的 Node 工具链：缺少 ESLint 或 Husky 时作为 devDependency 安装；没有 ESLint 配置时生成最小 flat config 和专用 lint script；没有对应 hook 时在 `.husky/pre-commit` 加入 lint 命令。检测到 TypeScript 源码时同时安装 `typescript-eslint` 和 `typescript`，并配置 TS parser。只有 legacy config 时，缺少 ESLint 会安装兼容的 8.x；若项目已声明 ESLint 9+，复用现有 `lint` script，缺少该 script 时将安装标为 `BLOCKED`。已有配置、prepare script 和 hook 内容会保留；已有其他 `core.hooksPath` 时不覆盖，并报告 Husky 无法接管。目标项目没有 `package.json` 时跳过，不创建 Node manifest。此 ESLint hook 只运行代码检查，不执行 commit message 校验，也不改变 Git 治理 G1/G2/G3 声明。
 
 ### 7. 初始化项目记忆
 

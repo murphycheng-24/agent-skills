@@ -43,7 +43,7 @@ Existing Project 不重写历史提交。新增或合并规则只约束后续提
 | G2   | G1 + `commit-msg` hook     | 合法与非法样例均已实际验证        |
 | G3   | G2 + CI 校验               | hook 与 CI 使用一致规则并通过验证 |
 
-优先复用现有 hook、commitlint、package script 和 CI。项目没有相关工具时保持 G1；只有用户确认需要更高等级后才增加脚本、配置或依赖。
+优先复用现有 hook、commitlint、package script 和 CI。治理 skill 安装器会按 `SKILL.md` 为 Node 项目配置 ESLint/Husky 的代码检查 hook；它不校验 commit message，也不提高 G 等级。项目没有 commit message 校验工具时保持 G1；不得因此自动安装 commitlint 或覆盖已有 hook manager。
 
 ## 验证
 

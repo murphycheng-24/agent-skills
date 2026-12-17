@@ -26,6 +26,8 @@ npx @murphy-lab/agent-skills install engineering-discipline --target all --proje
 
 `codex` installs into `$CODEX_HOME/skills` (or `~/.codex/skills`). `claude` writes a managed import to the project's `CLAUDE.md`. `cursor` creates an Agent Requested rule in `.cursor/rules`.
 
+When `bootstrap-project-ai-governance` is installed, the installer checks the Node project at `--project`. If ESLint or Husky is missing, it uses the project's package manager to install and configure ESLint and a pre-commit lint hook. Projects without `package.json` are skipped. Existing ESLint configuration and hook contents are preserved; conflicting package-manager lockfiles stop setup, and an existing `core.hooksPath` is preserved with a notice. For a legacy ESLint config paired with ESLint 9+, setup reuses the project's `lint` script or stops if none exists.
+
 The installer never replaces an existing skill or Cursor rule unless `--force` is supplied:
 
 ```bash

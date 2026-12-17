@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * 功能说明：为 Codex、Claude Code、Cursor 安装或检查指定 Agent skill。
- * 日期：2026-08-14
+ * 日期：2026-12-17
  * 主要接口：install、doctor
  */
-import { appendFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { appendFile, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -34,6 +35,10 @@ const SKILLS = {
     cursorReferences: [],
   },
 }
+const FLAT_ESLINT_CONFIG_FILES = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', 'eslint.config.mts', 'eslint.config.cts']
+const LEGACY_ESLINT_CONFIG_FILES = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yaml', '.eslintrc.yml']
+const IGNORED_SCAN_DIRS = new Set(['.git', '.next', '.turbo', 'build', 'coverage', 'dist', 'node_modules', 'out', 'vendor'])
+const LINT_SCRIPT = 'agent-skills:lint:eslint'
 
 function usage() {
   return ['Usage:', '  agent-skills install <skill> [--target codex|claude|cursor|all] [--project PATH] [--force]', '  agent-skills doctor [skill] [--target codex|claude|cursor|all] [--project PATH]', '', `Available skills: ${Object.keys(SKILLS).join(', ')}`].join('\n')
@@ -112,6 +117,193 @@ async function copySkill(skillName, destination) {
   })
 }
 
+function packageManager(project, packageJson) {
+  const declared = packageJson.packageManager?.split('@')[0]
+  const supported = ['npm', 'pnpm', 'yarn', 'bun']
+  if (declared && !supported.includes(declared)) throw new Error(`Unsupported packageManager "${packageJson.packageManager}" in ${join(project, 'package.json')}.`)
+
+  const lockfiles = [
+    ['package-lock.json', 'npm'],
+    ['npm-shrinkwrap.json', 'npm'],
+    ['pnpm-lock.yaml', 'pnpm'],
+    ['yarn.lock', 'yarn'],
+    ['bun.lock', 'bun'],
+    ['bun.lockb', 'bun'],
+  ].filter(([filename]) => existsSync(join(project, filename)))
+  const managers = [...new Set(lockfiles.map(([, manager]) => manager))]
+  if (managers.length > 1) throw new Error(`Conflicting package-manager lockfiles in ${project}: ${lockfiles.map(([filename]) => filename).join(', ')}.`)
+  if (declared && managers.length && managers[0] !== declared) {
+    throw new Error(`packageManager is "${declared}" but ${lockfiles.map(([filename]) => filename).join(', ')} indicates "${managers[0]}" in ${project}.`)
+  }
+  return declared || managers[0] || 'npm'
+}
+
+function managerCommand(manager, action, values = []) {
+  const commands = {
+    npm: { add: ['install', '--save-dev'], run: ['run'], exec: ['exec', '--'] },
+    pnpm: { add: ['add', '--save-dev'], run: ['run'], exec: ['exec'] },
+    yarn: { add: ['add', '--dev'], run: ['run'], exec: ['run'] },
+    bun: { add: ['add', '--dev'], run: ['run'], exec: ['run'] },
+  }
+  return [manager, [...commands[manager][action], ...values]]
+}
+
+function runCommand(command, args, cwd) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+    child.once('error', reject)
+    child.once('exit', (code) => {
+      if (code === 0) resolvePromise()
+      else reject(new Error(`${command} ${args.join(' ')} exited with code ${code}.`))
+    })
+  })
+}
+
+function isDeclared(packageJson, dependency) {
+  return ['dependencies', 'devDependencies', 'optionalDependencies']
+    .some((section) => Object.hasOwn(packageJson[section] || {}, dependency))
+}
+
+function dependencyVersion(packageJson, dependency) {
+  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+    const version = packageJson[section]?.[dependency]
+    if (version) return version
+  }
+  return null
+}
+
+function supportsLegacyEslintConfig(version) {
+  const match = String(version || '').match(/^\s*[~^=v]*(\d+)/)
+  return Boolean(match && Number(match[1]) <= 8)
+}
+
+async function containsTypeScript(project) {
+  const pending = [project]
+  while (pending.length) {
+    const current = pending.pop()
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!IGNORED_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) pending.push(join(current, entry.name))
+      } else if (/\.(?:ts|tsx|mts|cts)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function generatedEslintConfig(hasTypeScript) {
+  const ignores = "  { ignores: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/coverage/**', '**/.next/**', '**/.turbo/**', '**/out/**'] },"
+  if (!hasTypeScript) {
+    return [
+      'export default [',
+      ignores,
+      "  { files: ['**/*.{js,jsx,mjs,cjs}'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } }, rules: { 'no-unused-vars': 'warn' } },",
+      ']',
+      '',
+    ].join('\n')
+  }
+  return [
+    "import tseslint from 'typescript-eslint'",
+    '',
+    'export default [',
+    ignores,
+    "  { files: ['**/*.{js,jsx,mjs,cjs}'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } }, rules: { 'no-unused-vars': 'warn' } },",
+    "  { files: ['**/*.{ts,tsx,mts,cts}'], languageOptions: { parser: tseslint.parser }, plugins: { '@typescript-eslint': tseslint.plugin }, rules: { '@typescript-eslint/no-unused-vars': 'warn' } },",
+    ']',
+    '',
+  ].join('\n')
+}
+
+async function ensureGovernanceTooling(project) {
+  const packagePath = join(project, 'package.json')
+  if (!existsSync(packagePath)) {
+    console.log('Skipped ESLint/Husky setup: no package.json in the target project.')
+    return
+  }
+
+  let packageJson
+  try {
+    packageJson = JSON.parse(await readFile(packagePath, 'utf8'))
+  } catch (error) {
+    throw new Error(`Cannot read ${packagePath}: ${error.message}`)
+  }
+  const manager = packageManager(project, packageJson)
+  const hasTypeScript = await containsTypeScript(project)
+  const hasFlatConfig = FLAT_ESLINT_CONFIG_FILES.some((filename) => existsSync(join(project, filename)))
+  const hasLegacyConfig = Boolean(packageJson.eslintConfig) || LEGACY_ESLINT_CONFIG_FILES.some((filename) => existsSync(join(project, filename)))
+  const hasEslintConfig = hasFlatConfig || hasLegacyConfig
+  const eslintVersion = dependencyVersion(packageJson, 'eslint')
+  const legacyNeedsProjectLint = hasLegacyConfig && !hasFlatConfig && eslintVersion && !supportsLegacyEslintConfig(eslintVersion)
+  if (legacyNeedsProjectLint && typeof packageJson.scripts?.lint !== 'string') {
+    throw new Error(`The project has a legacy ESLint config and ESLint version "${eslintVersion}" but no reusable lint script. Resolve this config/version conflict before enabling Husky.`)
+  }
+  const eslintPackage = hasLegacyConfig && !hasFlatConfig ? 'eslint@^8.57.0' : 'eslint'
+  const missing = [
+    ...(!isDeclared(packageJson, 'eslint') ? [eslintPackage] : []),
+    ...(!isDeclared(packageJson, 'husky') ? ['husky'] : []),
+    ...(!hasEslintConfig && hasTypeScript ? ['typescript-eslint', 'typescript'] : []),
+  ]
+  if (missing.length) {
+    const [command, args] = managerCommand(manager, 'add', missing)
+    console.log(`Installing ${missing.join(', ')} with ${manager}...`)
+    await runCommand(command, args, project)
+    packageJson = JSON.parse(await readFile(packagePath, 'utf8'))
+  }
+
+  if (!hasEslintConfig) {
+    await writeFile(join(project, 'eslint.config.mjs'), generatedEslintConfig(hasTypeScript), 'utf8')
+    console.log(`Created ${join(project, 'eslint.config.mjs')}.`)
+  }
+
+  packageJson.scripts ||= {}
+  if (typeof packageJson.scripts !== 'object' || Array.isArray(packageJson.scripts)) {
+    throw new Error(`Expected scripts in ${packagePath} to be a JSON object.`)
+  }
+  if (!Object.hasOwn(packageJson.scripts, LINT_SCRIPT)) {
+    packageJson.scripts[LINT_SCRIPT] = legacyNeedsProjectLint ? packageJson.scripts.lint : 'eslint .'
+  } else if (!packageJson.scripts[LINT_SCRIPT].includes('eslint')) {
+    throw new Error(`Refusing to replace existing ${LINT_SCRIPT} script in ${packagePath}.`)
+  }
+  const prepare = packageJson.scripts.prepare || ''
+  if (!/\bhusky\b/.test(prepare)) packageJson.scripts.prepare = prepare ? `${prepare} && husky` : 'husky'
+  await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
+
+  const huskyDirectory = join(project, '.husky')
+  await mkdir(huskyDirectory, { recursive: true })
+  const hookPath = join(huskyDirectory, 'pre-commit')
+  const hook = existsSync(hookPath) ? await readFile(hookPath, 'utf8') : ''
+  if (!hook.includes(LINT_SCRIPT)) {
+    const [, runArgs] = managerCommand(manager, 'run', [LINT_SCRIPT])
+    await writeFile(hookPath, `${hook}${hook && !hook.endsWith('\n') ? '\n' : ''}${manager} ${runArgs.join(' ')}\n`, 'utf8')
+  }
+
+  const gitOutput = (args) => new Promise((resolvePromise) => {
+    const child = spawn('git', ['-C', project, ...args], { stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32' })
+    let output = ''
+    child.stdout.on('data', (chunk) => { output += chunk.toString() })
+    child.once('error', () => resolvePromise({ code: 1, output: '' }))
+    child.once('exit', (code) => resolvePromise({ code, output: output.trim() }))
+  })
+  const gitRoot = await gitOutput(['rev-parse', '--show-toplevel'])
+  let hookActivationSkipped = false
+  if (gitRoot.code === 0) {
+    const hooksPath = await gitOutput(['config', '--local', '--get', 'core.hooksPath'])
+    if (hooksPath.code === 0 && hooksPath.output !== '.husky/_') {
+      hookActivationSkipped = true
+      console.log(`Preserved existing Git core.hooksPath "${hooksPath.output}"; Husky hook activation was skipped.`)
+    } else {
+      const [command, args] = managerCommand(manager, 'exec', ['husky'])
+      await runCommand(command, args, project)
+    }
+  } else {
+    hookActivationSkipped = true
+    const [command, args] = managerCommand(manager, 'run', ['prepare'])
+    console.log(`Husky files are configured; after git init, run "${command} ${args.join(' ')}" to activate the hook.`)
+  }
+  console.log(`${hookActivationSkipped ? 'Configured ESLint and Husky files' : 'Configured ESLint and activated Husky'} for ${project}.`)
+}
+
 async function preflightInstall(skillName, targets, options) {
   const payloads = new Set(targets.map((target) => payloadPath(skillName, target, options.project)))
   if (options.force) return
@@ -128,6 +320,7 @@ async function install(skillName, options) {
   skillConfig(skillName)
   const targets = selectedTargets(options.target)
   await preflightInstall(skillName, targets, options)
+  if (skillName === 'bootstrap-project-ai-governance') await ensureGovernanceTooling(options.project)
   const payloads = new Set(targets.map((target) => payloadPath(skillName, target, options.project)))
   for (const payload of payloads) await copySkill(skillName, payload)
 
